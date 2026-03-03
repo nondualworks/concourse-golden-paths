@@ -22,7 +22,8 @@ PIPELINE_FILE := $(EXAMPLES)/$(PIPELINE_NAME).yml
 ALL_PATHS   := java-gradle go node static-site
 ALL_VARIANTS := minimal full
 
-.PHONY: pipeline validate set-pipeline watch validate-all set-all clean help
+.PHONY: pipeline validate set-pipeline watch validate-all set-all clean help \
+        concourse-up concourse-down concourse-logs fly-login
 
 ## Render, validate, and set a single pipeline
 pipeline: render validate set-pipeline unpause
@@ -93,9 +94,40 @@ clean:
 	done
 	@echo "Done"
 
+## Start local Concourse (Docker required)
+concourse-up:
+	@echo "==> Starting local Concourse"
+	docker compose up -d
+	@echo ""
+	@echo "Concourse UI: http://localhost:8080  (admin / admin)"
+	@echo "Run 'make fly-login' once Concourse is ready."
+
+## Stop local Concourse (database volume is preserved)
+concourse-down:
+	@echo "==> Stopping local Concourse"
+	docker compose down
+
+## Tail Concourse logs
+concourse-logs:
+	docker compose logs -f concourse
+
+## Log fly into the local Concourse instance
+fly-login:
+	fly -t $(FLY_TARGET) login \
+		-c http://localhost:8080 \
+		-u admin \
+		-p admin \
+		-n main
+
 help:
 	@echo ""
-	@echo "Targets:"
+	@echo "Local Concourse:"
+	@echo "  concourse-up                                        Start Concourse via Docker Compose"
+	@echo "  concourse-down                                      Stop Concourse (data preserved)"
+	@echo "  concourse-logs                                      Tail Concourse logs"
+	@echo "  fly-login                                           Log fly into local Concourse"
+	@echo ""
+	@echo "Pipelines:"
 	@echo "  pipeline PATH_NAME=<name> VARIANT=<minimal|full>  Render + validate + set one pipeline"
 	@echo "  watch    PATH_NAME=<name> VARIANT=<minimal|full>  Watch for changes and re-render"
 	@echo "  validate-all                                        Render and validate all templates"

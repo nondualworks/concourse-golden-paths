@@ -1,0 +1,54 @@
+# dev/docker-compose.yml — local Concourse CI via Docker
+#
+# Usage:
+#   docker compose up -d        # start
+#   docker compose down         # stop (data preserved)
+#   docker compose down -v      # stop + wipe database
+#
+# Web UI: http://localhost:8080  (admin / admin)
+#
+# Mac / WSL with Docker Desktop:  works as-is
+# WSL with native Docker:         copy .env.example to .env and set BAGGAGECLAIM_DRIVER=naive
+
+services:
+
+  concourse-db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: concourse
+      POSTGRES_USER: concourse_user
+      POSTGRES_PASSWORD: concourse_pass
+    volumes:
+      - concourse-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U concourse_user -d concourse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  concourse:
+    image: concourse/concourse:7.11
+    command: quickstart
+    privileged: true
+    depends_on:
+      concourse-db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      CONCOURSE_POSTGRES_HOST: concourse-db
+      CONCOURSE_POSTGRES_USER: concourse_user
+      CONCOURSE_POSTGRES_PASSWORD: concourse_pass
+      CONCOURSE_POSTGRES_DATABASE: concourse
+      CONCOURSE_EXTERNAL_URL: http://localhost:8080
+      CONCOURSE_ADD_LOCAL_USER: admin:admin
+      CONCOURSE_MAIN_TEAM_LOCAL_USER: admin
+      # overlay  — default, works on Mac and WSL+Docker Desktop
+      # naive    — required for WSL with native Docker (no overlay fs support)
+      CONCOURSE_WORKER_BAGGAGECLAIM_DRIVER: ${BAGGAGECLAIM_DRIVER:-overlay}
+      # Fixed secrets for the local-only quickstart (not used in production)
+      CONCOURSE_CLIENT_SECRET: Y29uY291cnNl
+      CONCOURSE_TSA_CLIENT_SECRET: Y29uY291cnNl
+
+volumes:
+  concourse-db:

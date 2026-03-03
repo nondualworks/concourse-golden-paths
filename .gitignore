@@ -1,5 +1,6 @@
 # Credentials — never commit
 dev/credentials.yml
+dev/.env
 
 # Rendered pipeline examples (optional — uncomment to keep examples out of git)
 # examples/

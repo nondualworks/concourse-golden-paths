@@ -28,35 +28,43 @@ Each tech profile ships two variants:
 
 ### Prerequisites
 
+- [Docker](https://docs.docker.com/get-docker/) (for local Concourse)
+- Python 3.9+ with `pip3 install -r requirements.txt`
+- `fly` CLI — `brew install --cask fly` (Mac) or download from your Concourse instance
+
+### 1. Start local Concourse
+
 ```bash
-pip install -r requirements.txt   # jinja2, pyyaml
-brew install flyctl               # or download from Concourse releases
+cd dev
+make concourse-up      # starts Postgres + Concourse on localhost:8080
+make fly-login         # log fly in (admin / admin)
 ```
 
-### Render a pipeline
+> **WSL users:** if the worker fails to start, copy `dev/.env.example` to `dev/.env` and set `BAGGAGECLAIM_DRIVER=naive` before running `concourse-up`.
+
+### 2. Configure credentials
 
 ```bash
+cp dev/credentials.yml.example dev/credentials.yml
+# edit dev/credentials.yml with your git URI, registry, etc.
+```
+
+### 3. Render and set a pipeline
+
+```bash
+# From repo root
+pip3 install -r requirements.txt
+
 python3 render.py java-gradle minimal
 # → writes examples/java-gradle-minimal.yml
-```
-
-### Validate with fly
-
-```bash
-fly -t local validate-pipeline -c examples/java-gradle-minimal.yml
-```
-
-### Set pipeline in local Concourse
-
-```bash
-cp dev/credentials.yml.example dev/credentials.yml  # first time only
-# edit dev/credentials.yml with your values
 
 cd dev
 make pipeline PATH_NAME=java-gradle VARIANT=minimal
 ```
 
-Then open [http://localhost:8080](http://localhost:8080) to see the pipeline.
+Open [http://localhost:8080](http://localhost:8080) to see the pipeline.
+
+See [docs/getting-started.md](docs/getting-started.md) for the full walkthrough.
 
 ---
 
@@ -77,8 +85,11 @@ Then open [http://localhost:8080](http://localhost:8080) to see the pipeline.
 │   └── static-site/
 ├── examples/                    # rendered output (gitignored by default)
 ├── dev/
+│   ├── docker-compose.yml       # local Concourse (Postgres + web + worker)
+│   ├── .env.example             # baggageclaim driver override for WSL
 │   ├── Makefile                 # automation targets
-│   └── credentials.yml          # local stubs (gitignored — never commit)
+│   ├── credentials.yml.example  # credential stubs template
+│   └── credentials.yml          # your local values (gitignored — never commit)
 └── docs/
     ├── getting-started.md
     ├── scanner-integration.md
@@ -102,6 +113,9 @@ URL, secrets, git URIs).
 
 | Target | Description |
 |--------|-------------|
+| `make concourse-up` | Start local Concourse via Docker Compose |
+| `make concourse-down` | Stop local Concourse (data preserved) |
+| `make fly-login` | Log fly into local Concourse |
 | `make pipeline PATH_NAME=… VARIANT=…` | Render + validate + set one pipeline |
 | `make watch PATH_NAME=… VARIANT=…` | Re-render on file change (requires fswatch) |
 | `make validate-all` | Render and validate every template |
