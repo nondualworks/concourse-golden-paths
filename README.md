@@ -9,7 +9,7 @@ Each tech profile ships two variants:
 | Variant | What it does |
 |---------|-------------|
 | **minimal** | git-clone → test → build → docker-push |
-| **full** | minimal + SonarQube SAST, SCA scan, container scan (Trivy), compliance gate |
+| **full** | minimal + SAST, SCA scan, container scan (Trivy), compliance gate |
 
 ---
 
@@ -20,7 +20,7 @@ Each tech profile ships two variants:
 | Java / Gradle | `paths/java-gradle/` | JDK 21, Gradle 8 |
 | Go | `paths/go/` | Go 1.22+ |
 | Node | `paths/node/` | Node 22, npm |
-| Static site | `paths/static-site/` | SSG → S3 / Cloudflare Pages |
+| Static site | `paths/static-site/` | SSG → S3 / CloudFront |
 
 ---
 
@@ -28,41 +28,52 @@ Each tech profile ships two variants:
 
 ### Prerequisites
 
-- [Docker](https://docs.docker.com/get-docker/) (for local Concourse)
-- Python 3.9+ with `pip3 install -r requirements.txt`
-- `fly` CLI — `brew install --cask fly` (Mac) or download from your Concourse instance
+| Tool | Mac | WSL / Linux |
+|------|-----|-------------|
+| Docker | [Docker Desktop for Mac](https://docs.docker.com/desktop/install/mac-install/) | [Docker Desktop for Windows](https://docs.docker.com/desktop/install/windows-install/) |
+| Python 3.9+ | `brew install python` | `sudo apt install python3 python3-pip` |
+| fly CLI | `brew install --cask fly` | see [getting-started.md](docs/getting-started.md) |
 
-### 1. Start local Concourse
+### One command (fresh clone)
+
+```bash
+git clone https://github.com/nondualworks/concourse-golden-paths
+cd concourse-golden-paths/dev
+make bootstrap
+```
+
+This starts local Concourse, waits for it to be ready, logs fly in, installs
+Python deps, and sets all 8 pipelines. Then open:
+
+**[http://localhost:8080](http://localhost:8080)** — login: `admin` / `admin`
+
+> All pipeline graphs are immediately visible in the UI with stub credentials.
+> Jobs won't actually run until you update `dev/credentials.yml` with a real
+> git repo and registry — that's expected.
+
+> **WSL + native Docker:** copy `dev/.env.example` → `dev/.env` and set
+> `BAGGAGECLAIM_DRIVER=naive` before running bootstrap.
+> WSL + Docker Desktop for Windows needs no changes.
+
+### Manual steps
+
+If you want to configure real credentials first:
 
 ```bash
 cd dev
-make concourse-up      # starts Postgres + Concourse on localhost:8080
-make fly-login         # log fly in (admin / admin)
-```
 
-> **WSL users:** if the worker fails to start, copy `dev/.env.example` to `dev/.env` and set `BAGGAGECLAIM_DRIVER=naive` before running `concourse-up`.
+make concourse-up       # start Concourse via Docker Compose
+make concourse-ready    # wait until web is accepting requests
+make fly-login          # log fly in (admin / admin)
 
-### 2. Configure credentials
-
-```bash
+# From repo root:
+pip3 install -r requirements.txt
 cp dev/credentials.yml.example dev/credentials.yml
 # edit dev/credentials.yml with your git URI, registry, etc.
-```
-
-### 3. Render and set a pipeline
-
-```bash
-# From repo root
-pip3 install -r requirements.txt
-
-python3 render.py java-gradle minimal
-# → writes examples/java-gradle-minimal.yml
 
 cd dev
-make pipeline PATH_NAME=java-gradle VARIANT=minimal
+make set-all            # render + validate + set all 8 pipelines
 ```
-
-Open [http://localhost:8080](http://localhost:8080) to see the pipeline.
 
 See [docs/getting-started.md](docs/getting-started.md) for the full walkthrough.
 
@@ -83,12 +94,12 @@ See [docs/getting-started.md](docs/getting-started.md) for the full walkthrough.
 │   ├── go/
 │   ├── node/
 │   └── static-site/
-├── examples/                    # rendered output (gitignored by default)
+├── examples/                    # rendered pipeline YAML
 ├── dev/
 │   ├── docker-compose.yml       # local Concourse (Postgres + web + worker)
 │   ├── .env.example             # baggageclaim driver override for WSL
-│   ├── Makefile                 # automation targets
-│   ├── credentials.yml.example  # credential stubs template
+│   ├── Makefile                 # all automation targets
+│   ├── credentials.yml.example  # variable stubs template
 │   └── credentials.yml          # your local values (gitignored — never commit)
 └── docs/
     ├── getting-started.md
@@ -100,12 +111,11 @@ See [docs/getting-started.md](docs/getting-started.md) for the full walkthrough.
 
 ## Templating conventions
 
-- `{{ variable }}` — Jinja2 variable, resolved at render time from `defaults.yml`
-- `((variable))` — Concourse variable, resolved at pipeline set time via `-l credentials.yml`
+- `{{ variable }}` — Jinja2, resolved at render time from `defaults.yml`
+- `((variable))` — Concourse, resolved at pipeline set time via `-l credentials.yml`
 
-Use Jinja2 variables for things that differ per tech profile (Java version, build
-command). Use Concourse variables for things that differ per deployment (registry
-URL, secrets, git URIs).
+Use Jinja2 variables for things that differ per tech profile (language version,
+build command). Use Concourse variables for deployment-specific values and secrets.
 
 ---
 
@@ -113,13 +123,15 @@ URL, secrets, git URIs).
 
 | Target | Description |
 |--------|-------------|
+| `make bootstrap` | **Full setup in one command** (fresh clone) |
 | `make concourse-up` | Start local Concourse via Docker Compose |
-| `make concourse-down` | Stop local Concourse (data preserved) |
+| `make concourse-ready` | Wait until Concourse is accepting requests |
+| `make concourse-down` | Stop Concourse (data preserved) |
 | `make fly-login` | Log fly into local Concourse |
 | `make pipeline PATH_NAME=… VARIANT=…` | Render + validate + set one pipeline |
 | `make watch PATH_NAME=… VARIANT=…` | Re-render on file change (requires fswatch) |
 | `make validate-all` | Render and validate every template |
-| `make set-all` | Set all pipelines in local Concourse |
+| `make set-all` | Set all 8 pipelines in local Concourse |
 | `make clean` | Destroy all golden path pipelines |
 
 ---
