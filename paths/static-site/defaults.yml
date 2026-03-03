@@ -1,0 +1,21 @@
+# paths/static-site/defaults.yml
+# Jinja2 template variables for the static-site tech profile.
+# Resolved at render time by render.py.
+#
+# Defaults assume a Node-based SSG (Next.js, Astro, Gatsby, etc.).
+# Override ssg_image/ssg_tag + build_command for Hugo, Jekyll, etc.
+
+# ── SSG tool ───────────────────────────────────────────────────────────────
+ssg_image: "node"
+ssg_tag: "22-alpine"
+
+# ── Build commands ─────────────────────────────────────────────────────────
+install_command: "npm ci"
+build_command: "npm run build"
+
+# Directory that contains the finished static assets after the build
+build_output_dir: "dist"
+
+# ── Scan thresholds (full variant) ────────────────────────────────────────
+npm_audit_level: "high"
+sca_fail_severity: "high"

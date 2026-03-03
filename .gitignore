@@ -1,0 +1,23 @@
+# Credentials — never commit
+dev/credentials.yml
+
+# Rendered pipeline examples (optional — uncomment to keep examples out of git)
+# examples/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# macOS
+.DS_Store
+
+# Editor
+.idea/
+.vscode/
+*.swp
+*.swo

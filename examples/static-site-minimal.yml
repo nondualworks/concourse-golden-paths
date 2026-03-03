@@ -1,0 +1,86 @@
+# paths/static-site/pipeline-minimal.yml.j2
+# Static site — minimal pipeline
+#
+# Stages:
+#   build-and-deploy
+#   (build with SSG → sync to S3, optionally invalidate CloudFront)
+#
+# No container image is produced. Assets are deployed directly to S3.
+#
+# Legend:
+#   [[ variable ]] — Jinja2, resolved at render time from defaults.yml
+#   ((variable))   — Concourse, resolved at set-pipeline time via -l credentials.yml
+
+resources:
+
+  # ── Source code ───────────────────────────────────────────────────────────
+  - name: source-code
+    type: git
+    source:
+      uri: ((git_uri))
+      branch: ((git_branch))
+
+jobs:
+
+  # ── Build and deploy ──────────────────────────────────────────────────────
+  - name: build-and-deploy
+    plan:
+      - get: source-code
+        trigger: true
+
+      # Run the SSG build — output written to dist/
+      - task: ssg-build
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: node
+              tag: "22-alpine"
+          inputs:
+            - name: source-code
+          outputs:
+            - name: built-site
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                npm ci
+                npm run build
+                cp -r dist/. ../built-site/
+
+      # Sync static assets to S3 and optionally invalidate the CloudFront cache
+      - task: s3-deploy
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: amazon/aws-cli
+              tag: latest
+          inputs:
+            - name: built-site
+          params:
+            AWS_ACCESS_KEY_ID: ((aws_access_key_id))
+            AWS_SECRET_ACCESS_KEY: ((aws_secret_access_key))
+            AWS_DEFAULT_REGION: ((aws_region))
+            S3_BUCKET: ((s3_bucket))
+            CLOUDFRONT_DISTRIBUTION_ID: ((cloudfront_distribution_id))
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                echo "==> Syncing to s3://$S3_BUCKET/"
+                aws s3 sync built-site/ s3://$S3_BUCKET/ --delete
+
+                if [ -n "$CLOUDFRONT_DISTRIBUTION_ID" ]; then
+                  echo "==> Invalidating CloudFront distribution $CLOUDFRONT_DISTRIBUTION_ID"
+                  aws cloudfront create-invalidation \
+                    --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
+                    --paths "/*"
+                fi
+
+                echo "Deploy complete."

@@ -1,0 +1,184 @@
+# paths/static-site/pipeline-full.yml.j2
+# Static site — full compliance pipeline
+#
+# Stages:
+#
+#   sast-scan ─┐
+#   sca-scan  ─┴──►  build-and-deploy  ──►  notify
+#
+#   sast-scan (Semgrep) and sca-scan (npm audit) both trigger on source-code
+#   and run in parallel. build-and-deploy waits for both to pass before
+#   building and deploying. notify sends a Slack message on success.
+#
+# No container image is produced. Assets are deployed directly to S3.
+#
+# Legend:
+#   [[ variable ]] — Jinja2, resolved at render time from defaults.yml
+#   ((variable))   — Concourse, resolved at set-pipeline time via -l credentials.yml
+
+resources:
+
+  # ── Source code ───────────────────────────────────────────────────────────
+  - name: source-code
+    type: git
+    source:
+      uri: ((git_uri))
+      branch: ((git_branch))
+
+jobs:
+
+  # ── Stage 1a: SAST — Semgrep static analysis ─────────────────────────────
+  # Triggers directly on source-code, runs in parallel with sca-scan.
+  - name: sast-scan
+    plan:
+      - get: source-code
+        trigger: true
+
+      - task: semgrep
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: semgrep/semgrep
+              tag: latest
+          inputs:
+            - name: source-code
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                semgrep scan \
+                  --config=auto \
+                  --error \
+                  source-code/
+
+  # ── Stage 1b: SCA — npm audit ────────────────────────────────────────────
+  # Triggers directly on source-code, runs in parallel with sast-scan.
+  - name: sca-scan
+    plan:
+      - get: source-code
+        trigger: true
+
+      - task: npm-audit
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: node
+              tag: "22-alpine"
+          inputs:
+            - name: source-code
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                {{ install_command }}
+                npm audit --audit-level={{ npm_audit_level }}
+
+  # ── Stage 2: Build and deploy ─────────────────────────────────────────────
+  # Runs only after both sast-scan and sca-scan have passed.
+  - name: build-and-deploy
+    plan:
+      - get: source-code
+        passed: [sast-scan, sca-scan]
+        trigger: true
+
+      # Run the SSG build
+      - task: ssg-build
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: {{ ssg_image }}
+              tag: "{{ ssg_tag }}"
+          inputs:
+            - name: source-code
+          outputs:
+            - name: built-site
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                {{ install_command }}
+                {{ build_command }}
+                cp -r {{ build_output_dir }}/. ../built-site/
+
+      # Sync to S3 and optionally invalidate CloudFront
+      - task: s3-deploy
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: amazon/aws-cli
+              tag: latest
+          inputs:
+            - name: built-site
+          params:
+            AWS_ACCESS_KEY_ID: ((aws_access_key_id))
+            AWS_SECRET_ACCESS_KEY: ((aws_secret_access_key))
+            AWS_DEFAULT_REGION: ((aws_region))
+            S3_BUCKET: ((s3_bucket))
+            CLOUDFRONT_DISTRIBUTION_ID: ((cloudfront_distribution_id))
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                echo "==> Syncing to s3://$S3_BUCKET/"
+                aws s3 sync built-site/ s3://$S3_BUCKET/ --delete
+
+                if [ -n "$CLOUDFRONT_DISTRIBUTION_ID" ]; then
+                  echo "==> Invalidating CloudFront distribution $CLOUDFRONT_DISTRIBUTION_ID"
+                  aws cloudfront create-invalidation \
+                    --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
+                    --paths "/*"
+                fi
+
+                echo "Deploy complete."
+
+  # ── Stage 3: Notify — Slack on success ───────────────────────────────────
+  - name: notify
+    plan:
+      - get: source-code
+        passed: [build-and-deploy]
+        trigger: true
+
+      - task: notify-success
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: curlimages/curl
+              tag: latest
+          params:
+            SLACK_WEBHOOK: ((slack_webhook))
+            SLACK_CHANNEL: ((slack_channel))
+            SERVICE_NAME: ((service_name))
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                echo "==> Compliance summary for $SERVICE_NAME"
+                echo "  [PASS] Semgrep SAST"
+                echo "  [PASS] npm audit (SCA)"
+                echo "  [PASS] S3 deploy"
+
+                curl -sf -X POST "$SLACK_WEBHOOK" \
+                  -H 'Content-type: application/json' \
+                  -d "{
+                    \"channel\": \"${SLACK_CHANNEL}\",
+                    \"text\": \":rocket: *${SERVICE_NAME}* deployed successfully after passing all compliance gates.\"
+                  }" \
+                  && echo "Slack notification sent" \
+                  || echo "WARNING: Slack notification failed (non-blocking)"

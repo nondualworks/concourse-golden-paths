@@ -1,0 +1,278 @@
+# paths/java-gradle/pipeline-full.yml.j2
+# Java / Gradle — full compliance pipeline
+#
+# Stages:
+#
+#   unit-test  ──►  sonar-scan ─┐
+#              └──►  sca-scan  ─┴──►  build-scan-push  ──►  scan-gate
+#
+#   sonar-scan and sca-scan run in parallel after unit-test.
+#   build-scan-push waits for both before building.
+#   Trivy scans the local image tarball before it is pushed to the registry.
+#   scan-gate queries the Sonar quality gate and notifies Slack on success.
+#
+# Prerequisites for the full variant:
+#   - SonarQube instance reachable at ((sonar_host))
+#   - org.sonarqube Gradle plugin applied in build.gradle
+#   - Slack webhook configured at ((slack_webhook))
+#
+# Legend:
+#   [[ variable ]] — Jinja2, resolved at render time from defaults.yml
+#   ((variable))   — Concourse, resolved at set-pipeline time via -l credentials.yml
+
+resources:
+
+  # ── Source code ───────────────────────────────────────────────────────────
+  - name: source-code
+    type: git
+    source:
+      uri: ((git_uri))
+      branch: ((git_branch))
+
+  # ── Published container image ─────────────────────────────────────────────
+  - name: app-image
+    type: registry-image
+    source:
+      repository: ((registry))/((registry_repo))
+      username: ((registry_username))
+      password: ((registry_password))
+
+jobs:
+
+  # ── Stage 1: Unit tests ───────────────────────────────────────────────────
+  - name: unit-test
+    plan:
+      - get: source-code
+        trigger: true
+
+      - task: gradle-test
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: gradle
+              tag: "8.5-jdk21"
+          inputs:
+            - name: source-code
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                ./gradlew test
+
+  # ── Stage 2a: SAST — SonarQube analysis ──────────────────────────────────
+  # Runs in parallel with sca-scan after unit-test passes.
+  # Uses the Gradle sonarqube plugin (org.sonarqube must be applied in build.gradle).
+  - name: sonar-scan
+    plan:
+      - get: source-code
+        passed: [unit-test]
+        trigger: true
+
+      - task: sonar-analysis
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: gradle
+              tag: "8.5-jdk21"
+          inputs:
+            - name: source-code
+          params:
+            SONAR_HOST_URL: ((sonar_host))
+            SONAR_TOKEN: ((sonar_token))
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                ./gradlew sonarqube \
+                  -Dsonar.projectKey=((sonar_project_key)) \
+                  -Dsonar.host.url=((sonar_host)) \
+                  -Dsonar.token=((sonar_token))
+
+  # ── Stage 2b: SCA — dependency vulnerability scan ────────────────────────
+  # Runs in parallel with sonar-scan after unit-test passes.
+  # Grype scans Gradle dependency declarations for known CVEs.
+  - name: sca-scan
+    plan:
+      - get: source-code
+        passed: [unit-test]
+        trigger: true
+
+      - task: dependency-scan
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: anchore/grype
+              tag: latest
+          inputs:
+            - name: source-code
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                grype dir:source-code --fail-on high
+
+  # ── Stage 3: Build JAR → build image → container scan → push ─────────────
+  # Runs after both sonar-scan and sca-scan have passed.
+  # Trivy scans the local image.tar before it is pushed; the push is blocked
+  # if any finding meets or exceeds the configured severity threshold.
+  - name: build-scan-push
+    plan:
+      - get: source-code
+        passed: [sonar-scan, sca-scan]
+        trigger: true
+
+      # Compile and package the application JAR
+      - task: gradle-build
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: gradle
+              tag: "8.5-jdk21"
+          inputs:
+            - name: source-code
+          outputs:
+            - name: built-app
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                ./gradlew bootJar
+                cp build/libs/*.jar ../built-app/app.jar
+
+      # Build OCI image (privileged required for buildkit)
+      - task: build-image
+        privileged: true
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: concourse/oci-build-task
+          inputs:
+            - name: source-code
+            - name: built-app
+          outputs:
+            - name: image
+          params:
+            CONTEXT: source-code/.
+          run:
+            path: build
+
+      # Scan the built image tarball with Trivy — fails on CRITICAL,HIGH
+      - task: container-scan
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: aquasec/trivy
+              tag: latest
+          inputs:
+            - name: image
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                trivy image \
+                  --input image/image.tar \
+                  --severity CRITICAL,HIGH \
+                  --exit-code 1 \
+                  --format table
+
+      # Push only if container-scan passed
+      - put: app-image
+        params:
+          image: image/image.tar
+
+  # ── Stage 4: Scan gate — final compliance check ───────────────────────────
+  # Queries the Sonar quality gate status and blocks the pipeline if the project
+  # does not meet the defined quality threshold.
+  # On success, posts a notification to Slack.
+  - name: scan-gate
+    plan:
+      - get: app-image
+        passed: [build-scan-push]
+        trigger: true
+
+      # Verify Sonar quality gate for this project key
+      - task: check-sonar-gate
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: python
+              tag: 3-slim
+          params:
+            SONAR_HOST: ((sonar_host))
+            SONAR_TOKEN: ((sonar_token))
+            SONAR_PROJECT_KEY: ((sonar_project_key))
+          run:
+            path: python3
+            args:
+              - -c
+              - |
+                import os, sys, json, base64, urllib.request, urllib.parse
+
+                host    = os.environ['SONAR_HOST'].rstrip('/')
+                token   = os.environ['SONAR_TOKEN']
+                project = os.environ['SONAR_PROJECT_KEY']
+
+                url  = f"{host}/api/qualitygates/project_status?projectKey={urllib.parse.quote(project)}"
+                cred = base64.b64encode(f"{token}:".encode()).decode()
+                req  = urllib.request.Request(url, headers={"Authorization": f"Basic {cred}"})
+
+                with urllib.request.urlopen(req) as resp:
+                    data = json.loads(resp.read())
+
+                status = data['projectStatus']['status']
+                print(f"Sonar quality gate status: {status}")
+
+                if status not in ('OK', 'NONE'):
+                    print(f"FAIL: quality gate did not pass (status={status})")
+                    sys.exit(1)
+
+                print("OK: quality gate passed")
+
+      # Notify Slack on full pipeline success
+      - task: notify-success
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: curlimages/curl
+              tag: latest
+          params:
+            SLACK_WEBHOOK: ((slack_webhook))
+            SLACK_CHANNEL: ((slack_channel))
+            SERVICE_NAME: ((service_name))
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                curl -sf -X POST "$SLACK_WEBHOOK" \
+                  -H 'Content-type: application/json' \
+                  -d "{
+                    \"channel\": \"${SLACK_CHANNEL}\",
+                    \"text\": \":white_check_mark: *${SERVICE_NAME}* passed all compliance gates and is ready to promote.\"
+                  }" \
+                  && echo "Slack notification sent" \
+                  || echo "WARNING: Slack notification failed (non-blocking)"

@@ -1,0 +1,32 @@
+# paths/java-gradle/defaults.yml
+# Jinja2 template variables for the java-gradle tech profile.
+# Resolved at render time by render.py.
+#
+# Override any value with: python3 render.py java-gradle minimal --vars my-overrides.yml
+
+# ── Java / Gradle runtime ──────────────────────────────────────────────────
+java_version: "21"
+gradle_version: "8.5"
+
+# ── Build commands ─────────────────────────────────────────────────────────
+test_command: "./gradlew test"
+build_command: "./gradlew bootJar"
+
+# Glob for the built JAR — used to copy output into the built-app volume
+jar_glob: "build/libs/*.jar"
+
+# ── Docker build ───────────────────────────────────────────────────────────
+# Path to Dockerfile, relative to the source-code checkout root
+dockerfile_context: "."
+
+# ── Scan thresholds (full variant only) ───────────────────────────────────
+# Trivy: comma-separated severity levels that trigger a scan failure
+# Allowed values: UNKNOWN, LOW, MEDIUM, HIGH, CRITICAL
+trivy_severity: "CRITICAL,HIGH"
+
+# Trivy exit code on findings (1 = fail pipeline, 0 = report only)
+trivy_exit_code: "1"
+
+# Grype SCA: minimum severity that fails the sca-scan job
+# Allowed values: negligible, low, medium, high, critical
+sca_fail_severity: "high"

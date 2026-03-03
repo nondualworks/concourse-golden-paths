@@ -1,0 +1,106 @@
+# paths/java-gradle/pipeline-minimal.yml.j2
+# Java / Gradle — minimal pipeline
+#
+# Stages:
+#   unit-test  →  build-and-push
+#
+# Legend:
+#   [[ variable ]] — Jinja2, resolved at render time from defaults.yml
+#   ((variable))   — Concourse, resolved at set-pipeline time via -l credentials.yml
+
+resources:
+
+  # ── Source code ───────────────────────────────────────────────────────────
+  - name: source-code
+    type: git
+    source:
+      uri: ((git_uri))
+      branch: ((git_branch))
+
+  # ── Published container image ─────────────────────────────────────────────
+  - name: app-image
+    type: registry-image
+    source:
+      repository: ((registry))/((registry_repo))
+      username: ((registry_username))
+      password: ((registry_password))
+
+jobs:
+
+  # ── Stage 1: Unit tests ───────────────────────────────────────────────────
+  - name: unit-test
+    plan:
+      - get: source-code
+        trigger: true
+
+      - task: gradle-test
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: gradle
+              tag: "8.5-jdk21"
+          inputs:
+            - name: source-code
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                ./gradlew test
+
+  # ── Stage 2: Build JAR → build image → push ───────────────────────────────
+  - name: build-and-push
+    plan:
+      - get: source-code
+        passed: [unit-test]
+        trigger: true
+
+      # Compile and package the application JAR
+      - task: gradle-build
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: gradle
+              tag: "8.5-jdk21"
+          inputs:
+            - name: source-code
+          outputs:
+            - name: built-app
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                ./gradlew bootJar
+                cp build/libs/*.jar ../built-app/app.jar
+
+      # Build OCI image from source-code/Dockerfile
+      # Uses the official concourse/oci-build-task (privileged required)
+      - task: build-image
+        privileged: true
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: concourse/oci-build-task
+          inputs:
+            - name: source-code
+            - name: built-app
+          outputs:
+            - name: image
+          params:
+            CONTEXT: source-code/.
+          run:
+            path: build
+
+      # Push to registry — only reached if both previous tasks succeeded
+      - put: app-image
+        params:
+          image: image/image.tar

@@ -1,0 +1,21 @@
+# paths/go/defaults.yml
+# Jinja2 template variables for the go tech profile.
+# Resolved at render time by render.py.
+
+# ── Go runtime ─────────────────────────────────────────────────────────────
+go_version: "1.22"
+
+# ── Build commands ─────────────────────────────────────────────────────────
+test_command: "go test -race ./..."
+build_command: "go build -o app ."
+
+# ── Docker build ───────────────────────────────────────────────────────────
+dockerfile_context: "."
+
+# ── Lint (full variant) ────────────────────────────────────────────────────
+lint_flags: "--timeout=5m"
+
+# ── Scan thresholds (full variant) ────────────────────────────────────────
+trivy_severity: "CRITICAL,HIGH"
+trivy_exit_code: "1"
+sca_fail_severity: "high"

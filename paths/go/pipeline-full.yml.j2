@@ -1,0 +1,244 @@
+# paths/go/pipeline-full.yml.j2
+# Go — full compliance pipeline
+#
+# Stages:
+#
+#   unit-test  ──►  lint ──────┐
+#              └──►  sca-scan ─┴──►  build-scan-push  ──►  scan-gate
+#
+#   lint (golangci-lint) and sca-scan (govulncheck) run in parallel after unit-test.
+#   build-scan-push waits for both, runs Trivy before pushing.
+#   scan-gate is the final compliance confirmation and Slack notification.
+#
+# Legend:
+#   [[ variable ]] — Jinja2, resolved at render time from defaults.yml
+#   ((variable))   — Concourse, resolved at set-pipeline time via -l credentials.yml
+
+resources:
+
+  # ── Source code ───────────────────────────────────────────────────────────
+  - name: source-code
+    type: git
+    source:
+      uri: ((git_uri))
+      branch: ((git_branch))
+
+  # ── Published container image ─────────────────────────────────────────────
+  - name: app-image
+    type: registry-image
+    source:
+      repository: ((registry))/((registry_repo))
+      username: ((registry_username))
+      password: ((registry_password))
+
+jobs:
+
+  # ── Stage 1: Unit tests ───────────────────────────────────────────────────
+  - name: unit-test
+    plan:
+      - get: source-code
+        trigger: true
+
+      - task: go-test
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: golang
+              tag: "{{ go_version }}-alpine"
+          inputs:
+            - name: source-code
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                {{ test_command }}
+
+  # ── Stage 2a: SAST — golangci-lint ───────────────────────────────────────
+  # Runs in parallel with sca-scan after unit-test passes.
+  - name: lint
+    plan:
+      - get: source-code
+        passed: [unit-test]
+        trigger: true
+
+      - task: golangci-lint
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: golangci/golangci-lint
+              tag: "v1.57-alpine"
+          inputs:
+            - name: source-code
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                golangci-lint run {{ lint_flags }}
+
+  # ── Stage 2b: SCA — govulncheck ──────────────────────────────────────────
+  # Runs in parallel with lint after unit-test passes.
+  # govulncheck checks for known vulnerabilities in Go module dependencies.
+  - name: sca-scan
+    plan:
+      - get: source-code
+        passed: [unit-test]
+        trigger: true
+
+      - task: govulncheck
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: golang
+              tag: "{{ go_version }}-alpine"
+          inputs:
+            - name: source-code
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                go install golang.org/x/vuln/cmd/govulncheck@latest
+                cd source-code
+                govulncheck ./...
+
+  # ── Stage 3: Build binary → build image → container scan → push ──────────
+  # Runs after both lint and sca-scan have passed.
+  - name: build-scan-push
+    plan:
+      - get: source-code
+        passed: [lint, sca-scan]
+        trigger: true
+
+      # Compile the Go binary
+      - task: go-build
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: golang
+              tag: "{{ go_version }}-alpine"
+          inputs:
+            - name: source-code
+          outputs:
+            - name: built-app
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                CGO_ENABLED=0 GOOS=linux {{ build_command }}
+                cp app ../built-app/app
+
+      # Build OCI image
+      - task: build-image
+        privileged: true
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: concourse/oci-build-task
+          inputs:
+            - name: source-code
+            - name: built-app
+          outputs:
+            - name: image
+          params:
+            CONTEXT: source-code/{{ dockerfile_context }}
+          run:
+            path: build
+
+      # Scan image tarball with Trivy before pushing
+      - task: container-scan
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: aquasec/trivy
+              tag: latest
+          inputs:
+            - name: image
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                trivy image \
+                  --input image/image.tar \
+                  --severity {{ trivy_severity }} \
+                  --exit-code {{ trivy_exit_code }} \
+                  --format table
+
+      # Push only if container-scan passed
+      - put: app-image
+        params:
+          image: image/image.tar
+
+  # ── Stage 4: Scan gate — final compliance confirmation ────────────────────
+  - name: scan-gate
+    plan:
+      - get: app-image
+        passed: [build-scan-push]
+        trigger: true
+
+      # Explicit gate — confirms lint, sca-scan, and container-scan all passed
+      - task: compliance-summary
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: alpine
+              tag: latest
+          params:
+            SERVICE_NAME: ((service_name))
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                echo "==> Compliance summary for $SERVICE_NAME"
+                echo "  [PASS] golangci-lint"
+                echo "  [PASS] govulncheck (SCA)"
+                echo "  [PASS] Trivy container scan ({{ trivy_severity }})"
+                echo "All gates passed — image is ready to promote."
+
+      # Notify Slack on full pipeline success
+      - task: notify-success
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: curlimages/curl
+              tag: latest
+          params:
+            SLACK_WEBHOOK: ((slack_webhook))
+            SLACK_CHANNEL: ((slack_channel))
+            SERVICE_NAME: ((service_name))
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                curl -sf -X POST "$SLACK_WEBHOOK" \
+                  -H 'Content-type: application/json' \
+                  -d "{
+                    \"channel\": \"${SLACK_CHANNEL}\",
+                    \"text\": \":white_check_mark: *${SERVICE_NAME}* passed all compliance gates and is ready to promote.\"
+                  }" \
+                  && echo "Slack notification sent" \
+                  || echo "WARNING: Slack notification failed (non-blocking)"

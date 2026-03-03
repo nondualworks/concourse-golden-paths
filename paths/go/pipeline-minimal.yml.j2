@@ -1,0 +1,105 @@
+# paths/go/pipeline-minimal.yml.j2
+# Go — minimal pipeline
+#
+# Stages:
+#   unit-test  →  build-and-push
+#
+# Legend:
+#   [[ variable ]] — Jinja2, resolved at render time from defaults.yml
+#   ((variable))   — Concourse, resolved at set-pipeline time via -l credentials.yml
+
+resources:
+
+  # ── Source code ───────────────────────────────────────────────────────────
+  - name: source-code
+    type: git
+    source:
+      uri: ((git_uri))
+      branch: ((git_branch))
+
+  # ── Published container image ─────────────────────────────────────────────
+  - name: app-image
+    type: registry-image
+    source:
+      repository: ((registry))/((registry_repo))
+      username: ((registry_username))
+      password: ((registry_password))
+
+jobs:
+
+  # ── Stage 1: Unit tests ───────────────────────────────────────────────────
+  - name: unit-test
+    plan:
+      - get: source-code
+        trigger: true
+
+      - task: go-test
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: golang
+              tag: "{{ go_version }}-alpine"
+          inputs:
+            - name: source-code
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                {{ test_command }}
+
+  # ── Stage 2: Build binary → build image → push ────────────────────────────
+  - name: build-and-push
+    plan:
+      - get: source-code
+        passed: [unit-test]
+        trigger: true
+
+      # Compile the Go binary and copy it for the Docker build
+      - task: go-build
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: golang
+              tag: "{{ go_version }}-alpine"
+          inputs:
+            - name: source-code
+          outputs:
+            - name: built-app
+          run:
+            path: sh
+            args:
+              - -c
+              - |
+                cd source-code
+                CGO_ENABLED=0 GOOS=linux {{ build_command }}
+                cp app ../built-app/app
+
+      # Build OCI image from source-code/Dockerfile
+      - task: build-image
+        privileged: true
+        config:
+          platform: linux
+          image_resource:
+            type: registry-image
+            source:
+              repository: concourse/oci-build-task
+          inputs:
+            - name: source-code
+            - name: built-app
+          outputs:
+            - name: image
+          params:
+            CONTEXT: source-code/{{ dockerfile_context }}
+          run:
+            path: build
+
+      # Push to registry — only reached if build tasks succeeded
+      - put: app-image
+        params:
+          image: image/image.tar

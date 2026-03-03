@@ -1,0 +1,20 @@
+# paths/node/defaults.yml
+# Jinja2 template variables for the node tech profile.
+# Resolved at render time by render.py.
+
+# ── Node runtime ───────────────────────────────────────────────────────────
+node_version: "22"
+
+# ── Build commands ─────────────────────────────────────────────────────────
+install_command: "npm ci"
+test_command: "npm test"
+build_command: "npm run build"
+
+# ── Docker build ───────────────────────────────────────────────────────────
+dockerfile_context: "."
+
+# ── Scan thresholds (full variant) ────────────────────────────────────────
+npm_audit_level: "high"
+trivy_severity: "CRITICAL,HIGH"
+trivy_exit_code: "1"
+sca_fail_severity: "high"
