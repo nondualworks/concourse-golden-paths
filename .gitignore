@@ -2,6 +2,10 @@
 dev/credentials.yml
 dev/.env
 
+# direnv — local machine overrides and compiled cache
+.envrc.local
+.direnv/
+
 # Rendered pipeline examples (optional — uncomment to keep examples out of git)
 # examples/
 

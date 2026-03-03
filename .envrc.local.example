@@ -1,0 +1,16 @@
+# .envrc.local.example — machine-specific overrides for .envrc
+#
+# Copy to .envrc.local (gitignored) and uncomment what you need.
+# Run  direnv allow  after editing.
+
+# ── WSL2 with native Docker ───────────────────────────────────────────────────
+# Uncomment this if you are on WSL2 with Docker installed inside the distro
+# (not Docker Desktop for Windows).
+#
+# export BAGGAGECLAIM_DRIVER=naive
+
+# ── Non-default Concourse target ──────────────────────────────────────────────
+# Override if you want  make fly-login  to target a different instance.
+#
+# export FLY_TARGET=staging
+# export CONCOURSE_URL=http://concourse.staging.example.com

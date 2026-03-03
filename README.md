@@ -33,6 +33,11 @@ Each tech profile ships two variants:
 | Docker | [Docker Desktop for Mac](https://docs.docker.com/desktop/install/mac-install/) | [Docker Desktop for Windows](https://docs.docker.com/desktop/install/windows-install/) |
 | Python 3.9+ | `brew install python` | `sudo apt install python3 python3-pip` |
 | fly CLI | `brew install --cask fly` | see [getting-started.md](docs/getting-started.md) |
+| direnv _(recommended)_ | `brew install direnv` | `sudo apt install direnv` |
+
+The repo ships a `.envrc` that exports `FLY_TARGET`, `CONCOURSE_URL`, and `BAGGAGECLAIM_DRIVER` with sensible defaults.
+Run `direnv allow` once after cloning and those variables are set automatically whenever you enter the directory.
+Without direnv the repo works fine — you'll just need `-t local` on manual `fly` commands.
 
 ### One command (fresh clone)
 

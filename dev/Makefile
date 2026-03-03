@@ -11,8 +11,9 @@
 #   make clean
 
 REPO_ROOT  := $(shell cd .. && pwd)
-FLY_TARGET := local
-CREDS_FILE := $(REPO_ROOT)/dev/credentials.yml
+# ?= lets environment variables (e.g. from .envrc) override the defaults
+FLY_TARGET ?= local
+CREDS_FILE ?= $(REPO_ROOT)/dev/credentials.yml
 EXAMPLES   := $(REPO_ROOT)/examples
 
 # Override on the command line: make pipeline PATH_NAME=go VARIANT=full
